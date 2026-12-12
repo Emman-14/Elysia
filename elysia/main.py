@@ -14,8 +14,12 @@ import keyboard
 import numpy as np
 
 from elysia import net
+from elysia.audio.aec import EchoCanceller
 from elysia.audio.chime import play_chime
+from elysia.audio.ducking import AudioDucker
+from elysia.audio.loopback import SpeakerLoopback
 from elysia.audio.mic import MicStream, SAMPLE_RATE
+from elysia.audio.mic_guard import get_other_mic_apps
 from elysia.audio.stt import SpeechRecognizer
 from elysia.audio.tts import TTSEngine, create_tts_from_config
 from elysia.audio.vad import VADSegmenter
@@ -54,10 +58,17 @@ def _setup_logging() -> None:
 class AssistantController:
     """Coordinates audio capture, wake-word detection, routing, LLM, TTS, and UI updates."""
 
-    def __init__(self, cfg: ElysiaConfig, dry_run: bool = False, overlay=None) -> None:
+    def __init__(
+        self,
+        cfg: ElysiaConfig,
+        dry_run: bool = False,
+        overlay=None,
+        on_yield_changed=None,
+    ) -> None:
         self.cfg = cfg
         self.dry_run = dry_run
         self.overlay = overlay
+        self.on_yield_changed = on_yield_changed
 
         self._stop_event = threading.Event()
         self._paused = False
@@ -68,8 +79,29 @@ class AssistantController:
         self.registry = ToolRegistry(cfg, dry_run=dry_run)
         self.brain = LLMBrain(cfg.llm, self.registry)
 
-        self.mic = MicStream(on_level=self._on_mic_level)
-        self.vad = VADSegmenter(aggressiveness=2, pre_roll_ms=300, silence_ms=800, min_voiced_frames=3, max_segment_s=15.0)
+        self.loopback = SpeakerLoopback() if cfg.enable_aec else None
+        self.aec = EchoCanceller() if cfg.enable_aec else None
+        self.mic = MicStream(
+            on_level=self._on_mic_level,
+            loopback=self.loopback,
+            aec=self.aec,
+            prefer_wasapi=True,
+        )
+        self.ducker = AudioDucker(duck_factor=cfg.duck_volume_factor)
+        self.idle_vad = VADSegmenter(
+            aggressiveness=3,
+            pre_roll_ms=300,
+            silence_ms=600,
+            min_voiced_frames=4,
+            max_segment_s=10.0,
+        )
+        self.vad = VADSegmenter(
+            aggressiveness=2,
+            pre_roll_ms=300,
+            silence_ms=800,
+            min_voiced_frames=3,
+            max_segment_s=15.0,
+        )
         self.stt = SpeechRecognizer(cfg.stt)
         self.tts: TTSEngine | None = None
         try:
@@ -126,7 +158,8 @@ class AssistantController:
             self._emit_state("speaking")
             self._emit_response(text)
             if self.tts is not None:
-                self.tts.speak(text)
+                with self.ducker.ducked():
+                    self.tts.speak(text)
             else:
                 log.info("Elysia (no TTS): %s", text)
 
@@ -152,32 +185,41 @@ class AssistantController:
         return self.stt.transcribe(audio)
 
     def _confirm_dangerous(self, prompt_text: str) -> str:
-        self._speak_reply(prompt_text)
-        self._emit_state("listening")
-        reply = self._listen_once(timeout_s=6.0)
-        if reply:
-            self._emit_transcript(reply)
-        return reply
+        with self.ducker.ducked():
+            self._speak_reply(prompt_text)
+            self._emit_state("listening")
+            reply = self._listen_once(timeout_s=6.0)
+            if reply:
+                self._emit_transcript(reply)
+            return reply
 
-    def _handle_command(self, command_text: str) -> None:
+    def _handle_command(self, command_text: str) -> bool:
+        """Execute a command and return True if FOLLOW_UP listening should open afterward."""
         clean = command_text.strip()
         if not clean:
-            return
+            return False
 
         log.info("Command: %r", clean)
         self._emit_transcript(clean)
         self._emit_state("thinking")
 
+        started_media = False
         fast = route_fast(clean)
         if fast is not None:
             tool_name, tool_args = fast
             log.info("Fast-path route: %s(%s)", tool_name, tool_args)
+            started_media = (tool_name == "play_music") or (
+                tool_name == "media_control" and tool_args.get("action") in ("play", "resume")
+            )
             reply = self.registry.execute(tool_name, tool_args, confirm_fn=self._confirm_dangerous)
             self.brain.record_turn(clean, reply)
         else:
             reply = self.brain.ask(clean, confirm_fn=self._confirm_dangerous)
 
         self._speak_reply(reply)
+        if started_media:
+            return False
+        return not self.ducker.is_other_audio_playing(peak_threshold=0.003)
 
     def _start_background_tasks(self) -> None:
         def _bg_apps() -> None:
@@ -219,12 +261,21 @@ class AssistantController:
         except Exception as exc:
             log.warning("Could not register hotkey %s: %s", self.cfg.hotkey, exc)
 
+    def _emit_yield(self, active_apps: list[str]) -> None:
+        if self.on_yield_changed is not None:
+            try:
+                self.on_yield_changed(active_apps)
+            except Exception:
+                pass
+
     def run(self) -> None:
         self._register_hotkey()
         self._start_background_tasks()
         self.mic.start()
 
         follow_up_until = 0.0
+        last_mic_check = 0.0
+        mic_yielded = False
 
         try:
             while not self._stop_event.is_set():
@@ -233,6 +284,23 @@ class AssistantController:
                     continue
 
                 now = time.monotonic()
+
+                if self.cfg.yield_mic_to_other_apps and (now - last_mic_check) >= 2.0:
+                    last_mic_check = now
+                    other_apps = get_other_mic_apps()
+                    if other_apps:
+                        if not mic_yielded or self.mic.is_running:
+                            self.mic.stop()
+                            mic_yielded = True
+                            log.info("Yielding microphone to: %s", ", ".join(other_apps))
+                            self._emit_yield(other_apps)
+                    elif mic_yielded:
+                        mic_yielded = False
+                        if not self.mic.is_running:
+                            self.mic.start()
+                        log.info("Microphone resumed")
+                        self._emit_yield([])
+
                 in_followup = now < follow_up_until
 
                 if self._hotkey_event.is_set():
@@ -240,15 +308,33 @@ class AssistantController:
                     self._emit_followup(False)
                     self._emit_transcript("")
                     self._emit_state("listening")
-                    play_chime()
-                    cmd = self._listen_once(timeout_s=6.0)
-                    if cmd:
-                        self._handle_command(cmd)
+                    was_yielded = mic_yielded
+                    if was_yielded and not self.mic.is_running:
+                        self.mic.start()
+                    allow_followup = False
+                    with self.ducker.ducked():
+                        play_chime()
+                        cmd = self._listen_once(timeout_s=6.0)
+                        if cmd:
+                            allow_followup = self._handle_command(cmd)
+                    if was_yielded and get_other_mic_apps():
+                        self.mic.stop()
+                        allow_followup = False
+                    if cmd and allow_followup:
                         follow_up_until = time.monotonic() + self.cfg.follow_up_window_s
                         self._emit_followup(True)
                     else:
+                        follow_up_until = 0.0
+                        self._emit_followup(False)
                         self._emit_state("idle")
                     continue
+
+                if mic_yielded:
+                    time.sleep(0.5)
+                    continue
+
+                if not self.mic.is_running:
+                    self.mic.start()
 
                 if in_followup:
                     self._emit_followup(True)
@@ -260,8 +346,12 @@ class AssistantController:
                     if cmd:
                         matched, rem = match_wake(cmd, self.cfg.wake_variants, self.cfg.wake_threshold)
                         actual_cmd = rem if (matched and rem) else cmd
-                        self._handle_command(actual_cmd)
-                        follow_up_until = time.monotonic() + self.cfg.follow_up_window_s
+                        if self._handle_command(actual_cmd):
+                            follow_up_until = time.monotonic() + self.cfg.follow_up_window_s
+                        else:
+                            follow_up_until = 0.0
+                            self._emit_followup(False)
+                            self._emit_state("idle")
                         continue
                     # Follow-up window expired silently
                     follow_up_until = 0.0
@@ -269,11 +359,13 @@ class AssistantController:
                     self._emit_state("idle")
                     continue
 
-                # IDLE state: wait up to 0.3s slices so hotkey responsiveness stays snappy
-                audio = self.vad.next_segment(
+                # IDLE state: shorter max window while music plays so continuous audio doesn't block voice
+                max_idle_s = 4.0 if self.ducker.is_other_audio_playing() else 8.0
+                audio = self.idle_vad.next_segment(
                     self.mic.frames,
                     timeout_s=0.3,
                     stop_check=lambda: self._stop_event.is_set() or self.is_paused() or self._hotkey_event.is_set(),
+                    max_segment_s=max_idle_s,
                 )
                 if audio is None:
                     continue
@@ -292,21 +384,31 @@ class AssistantController:
                     continue
 
                 if remainder:
-                    self._handle_command(remainder)
-                    follow_up_until = time.monotonic() + self.cfg.follow_up_window_s
-                    self._emit_followup(True)
-                else:
-                    self._emit_transcript(self.cfg.assistant_name)
-                    self._emit_state("listening")
-                    play_chime()
-                    cmd = self._listen_once(timeout_s=6.0)
-                    if cmd:
-                        self._handle_command(cmd)
+                    if self._handle_command(remainder):
                         follow_up_until = time.monotonic() + self.cfg.follow_up_window_s
                         self._emit_followup(True)
                     else:
+                        follow_up_until = 0.0
+                        self._emit_followup(False)
+                        self._emit_state("idle")
+                else:
+                    self._emit_transcript(self.cfg.assistant_name)
+                    self._emit_state("listening")
+                    allow_followup = False
+                    with self.ducker.ducked():
+                        play_chime()
+                        cmd = self._listen_once(timeout_s=6.0)
+                        if cmd:
+                            allow_followup = self._handle_command(cmd)
+                    if cmd and allow_followup:
+                        follow_up_until = time.monotonic() + self.cfg.follow_up_window_s
+                        self._emit_followup(True)
+                    else:
+                        follow_up_until = 0.0
+                        self._emit_followup(False)
                         self._emit_state("idle")
         finally:
+            self.ducker.restore(force=True)
             self.mic.stop()
             try:
                 keyboard.unhook_all_hotkeys()
@@ -315,6 +417,7 @@ class AssistantController:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.ducker.restore(force=True)
         self.mic.stop()
 
 
@@ -346,8 +449,9 @@ def _run_main(argv: list[str] | None = None) -> int:
 
     overlay = ElysiaOverlay(cfg.ui)
 
-    class ScreenshotBridge(QObject):
+    class UiBridge(QObject):
         request = Signal(object)
+        yield_changed = Signal(object)
 
         def __init__(self) -> None:
             super().__init__()
@@ -364,10 +468,15 @@ def _run_main(argv: list[str] | None = None) -> int:
             self.request.emit(fut)
             return fut.result(timeout=5.0)
 
-    bridge = ScreenshotBridge()
+    bridge = UiBridge()
     system.set_screenshot_dispatcher(bridge.dispatch)
 
-    ctrl = AssistantController(cfg, dry_run=args.dry_run, overlay=overlay)
+    ctrl = AssistantController(
+        cfg,
+        dry_run=args.dry_run,
+        overlay=overlay,
+        on_yield_changed=lambda apps_list: bridge.yield_changed.emit(apps_list),
+    )
 
     def on_rescan_apps() -> None:
         threading.Thread(target=apps.rescan_apps, daemon=True).start()
@@ -392,6 +501,13 @@ def _run_main(argv: list[str] | None = None) -> int:
         on_rescan_apps=on_rescan_apps,
         on_sync_spotify=on_sync_spotify,
         on_quit=on_quit,
+    )
+    bridge.yield_changed.connect(
+        lambda apps_list: tray.setToolTip(
+            f"Elysia (mic yielded to {', '.join(apps_list)})"
+            if apps_list
+            else "Elysia Voice Assistant"
+        )
     )
     tray.show()
 

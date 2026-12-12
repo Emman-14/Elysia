@@ -100,7 +100,10 @@ class SpeechRecognizer:
             "beam_size": 1,
             "vad_filter": False,
             "language": self.cfg.language,
-            "initial_prompt": "Elysia",
+            "condition_on_previous_text": False,
+            "no_speech_threshold": 0.6,
+            "log_prob_threshold": -1.0,
+            "compression_ratio_threshold": 2.2,
         }
         if self._hotwords_supported:
             kwargs["hotwords"] = "Elysia"
@@ -115,5 +118,10 @@ class SpeechRecognizer:
             else:
                 raise
 
-        text = " ".join(seg.text.strip() for seg in segments if seg.text)
-        return text.strip()
+        kept: list[str] = []
+        for seg in segments:
+            if getattr(seg, "no_speech_prob", 0.0) > 0.65:
+                continue
+            if seg.text and seg.text.strip():
+                kept.append(seg.text.strip())
+        return " ".join(kept).strip()

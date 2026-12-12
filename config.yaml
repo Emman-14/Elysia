@@ -16,6 +16,9 @@ wake_variants:
 wake_threshold: 80
 hotkey: ctrl+alt+e           # manual activation fallback
 follow_up_window_s: 6        # listen for a follow-up without the wake word after a reply
+duck_volume_factor: 0.15     # lower other apps to 15% while Elysia listens/speaks
+enable_aec: true             # subtract speaker audio from mic input via WASAPI loopback
+yield_mic_to_other_apps: true # release mic while Zoom/Discord/calls/recorders use it
 stt:
   model_gpu: small.en
   model_cpu: base.en

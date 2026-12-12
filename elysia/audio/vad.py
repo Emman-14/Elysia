@@ -42,6 +42,7 @@ class VADSegmenter:
         frame_queue: queue.Queue[bytes],
         timeout_s: float | None = None,
         stop_check=None,
+        max_segment_s: float | None = None,
     ) -> np.ndarray | None:
         """Wait for one speech segment and return float32 audio in [-1, 1], or None on timeout/stop."""
         pre_roll: deque[bytes] = deque(maxlen=self.pre_roll_frames)
@@ -50,6 +51,11 @@ class VADSegmenter:
         collected: list[bytes] = []
         silent_run = 0
         deadline = (time.monotonic() + timeout_s) if timeout_s is not None else None
+        max_frames = (
+            max(1, int(max_segment_s * 1000 / FRAME_MS))
+            if max_segment_s is not None
+            else self.max_frames
+        )
 
         while True:
             if stop_check is not None and stop_check():
@@ -82,7 +88,7 @@ class VADSegmenter:
                 else:
                     silent_run += 1
 
-                if silent_run >= self.silence_frames or len(collected) >= self.max_frames:
+                if silent_run >= self.silence_frames or len(collected) >= max_frames:
                     pcm = np.frombuffer(b"".join(collected), dtype=np.int16)
                     return pcm.astype(np.float32) / 32768.0
 

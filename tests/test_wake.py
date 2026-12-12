@@ -29,3 +29,25 @@ def test_wake_multiword_variant():
     matched, remainder = match_wake("a lisa, set volume to 50")
     assert matched is True
     assert remainder.lower() == "set volume to 50"
+
+
+def test_wake_rejects_repetition_hallucination():
+    matched, remainder = match_wake("Elysia Elysia Elysia Elysia Elysia")
+    assert matched is False
+    assert remainder == ""
+
+
+def test_wake_mid_utterance_after_lyrics():
+    matched, remainder = match_wake("in the front of the plane Elysia pause")
+    assert matched is True
+    assert remainder.lower() == "pause"
+
+    matched2, remainder2 = match_wake("in the front of the plane hey elysia volume down")
+    assert matched2 is True
+    assert remainder2.lower() == "volume down"
+
+
+def test_lyrics_without_wake_ignored():
+    matched, remainder = match_wake("This dream understand now like the trees in the summer")
+    assert matched is False
+    assert remainder == ""

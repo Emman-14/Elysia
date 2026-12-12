@@ -73,6 +73,9 @@ class ElysiaConfig:
     wake_threshold: int = 80
     hotkey: str = "ctrl+alt+e"
     follow_up_window_s: int = 6
+    duck_volume_factor: float = 0.15
+    enable_aec: bool = True
+    yield_mic_to_other_apps: bool = True
     stt: STTConfig = field(default_factory=STTConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     tts: TTSConfig = field(default_factory=TTSConfig)
@@ -126,6 +129,9 @@ def load_config(path: Path | str | None = None) -> ElysiaConfig:
         wake_threshold=int(_clamp(int(raw.get("wake_threshold", 80)), 0, 100)),
         hotkey=str(raw.get("hotkey", "ctrl+alt+e")),
         follow_up_window_s=int(_clamp(int(raw.get("follow_up_window_s", 6)), 0, 60)),
+        duck_volume_factor=float(_clamp(float(raw.get("duck_volume_factor", 0.15)), 0.05, 1.0)),
+        enable_aec=bool(raw.get("enable_aec", True)),
+        yield_mic_to_other_apps=bool(raw.get("yield_mic_to_other_apps", True)),
         stt=_merge_dataclass(STTConfig, raw.get("stt")),
         llm=llm_cfg,
         tts=tts_cfg,
