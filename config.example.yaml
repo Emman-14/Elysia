@@ -1,0 +1,46 @@
+assistant_name: Elysia
+wake_words:
+  - elysia
+  - hey elysia
+wake_variants:
+  - elysia
+  - alicia
+  - elisia
+  - elysa
+  - elisa
+  - elicia
+  - alisha
+  - "a lisa"
+  - "eli see ya"
+  - ilysia
+wake_threshold: 80
+hotkey: ctrl+alt+e           # manual activation fallback
+follow_up_window_s: 6        # listen for a follow-up without the wake word after a reply
+stt:
+  model_gpu: small.en
+  model_cpu: base.en
+  device: auto
+  language: en
+llm:
+  host: http://127.0.0.1:11434
+  model: "qwen2.5:7b"
+  temperature: 0.3
+  num_ctx: 4096
+  keep_alive: 30m
+tts:
+  voice: af_heart
+  speed: 1.0
+  model_path: models/kokoro-v1.0.onnx
+  voices_path: models/voices-v1.0.bin
+weather_city: ""             # optional city name; falls back to IP geolocation if empty
+spotify:
+  client_id: ""              # paste your Spotify Developer Dashboard Client ID here
+  redirect_uri: "http://127.0.0.1:8888/callback"
+  library_refresh_hours: 6
+ui:
+  corner: bottom-right
+  margin: 24
+  auto_hide_s: 4
+  width: 330
+  height: 116
+confirm_dangerous: true
