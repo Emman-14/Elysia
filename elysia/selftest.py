@@ -31,7 +31,8 @@ def main() -> int:
     tts = create_tts_from_config(cfg)
     with tempfile.TemporaryDirectory() as tmpdir:
         wav_path = Path(tmpdir) / "wake_test.wav"
-        tts.synthesize_to_wav("Elysia, what time is it", wav_path)
+        # espeak-ng phonemizes "Elysia" as "Elijah", whereas "Alicia" matches human pronunciation without STT hotword bias
+        tts.synthesize_to_wav("Alicia, what time is it", wav_path)
         transcript = stt.transcribe(str(wav_path))
         matched, remainder = match_wake(transcript, cfg.wake_variants, cfg.wake_threshold)
         print(f"Transcript: {transcript!r}")
@@ -57,6 +58,7 @@ def main() -> int:
 
         r1 = brain.ask("set the volume to 30 percent")
         print(f"Prompt 1 reply: {r1!r}")
+        brain.history.clear()
         r2 = brain.ask("open notepad")
         print(f"Prompt 2 reply: {r2!r}")
         print(f"Tool calls observed: {executed}")

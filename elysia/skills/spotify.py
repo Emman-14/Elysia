@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ctypes
 import json
 import logging
 import os
@@ -34,6 +35,7 @@ _warned_no_api = False
 _library_lock = threading.Lock()
 
 _TRAILING_SPOTIFY_RE = re.compile(r"\s+(?:on|in|from)\s+spotify$", re.IGNORECASE)
+_LEADING_PLAY_RE = re.compile(r"^(?:please\s+)?play\s+", re.IGNORECASE)
 _LEADING_KIND_PREFIXES: list[tuple[re.Pattern[str], str | None]] = [
     (re.compile(r"^(?:the\s+)?album\s+(?:called\s+|named\s+)?", re.IGNORECASE), "album"),
     (re.compile(r"^(?:the\s+)?playlist\s+(?:called\s+|named\s+)?", re.IGNORECASE), "playlist"),
@@ -42,9 +44,21 @@ _LEADING_KIND_PREFIXES: list[tuple[re.Pattern[str], str | None]] = [
 ]
 
 
+def dedupe_repeated_phrase(text: str) -> str:
+    """Collapse an exact repeated phrase (e.g. 'play X play X' -> 'play X')."""
+    words = text.split()
+    if len(words) >= 4 and len(words) % 2 == 0:
+        half = len(words) // 2
+        if [w.lower().strip(",.!?") for w in words[:half]] == [w.lower().strip(",.!?") for w in words[half:]]:
+            return " ".join(words[:half])
+    return text
+
+
 def clean_music_query(query: str, kind: str = "track") -> tuple[str, str]:
     """Strip filler words like 'the song' or 'on Spotify' and infer the Spotify item kind."""
     q = (query or "").strip().strip("\"'").rstrip(".!?").strip()
+    q = dedupe_repeated_phrase(q)
+    q = _LEADING_PLAY_RE.sub("", q).strip()
     q = _TRAILING_SPOTIFY_RE.sub("", q).strip()
     inferred_kind = kind or "track"
     for pattern, mapped_kind in _LEADING_KIND_PREFIXES:
@@ -56,6 +70,7 @@ def clean_music_query(query: str, kind: str = "track") -> tuple[str, str]:
                 if mapped_kind:
                     inferred_kind = mapped_kind
             break
+    q = dedupe_repeated_phrase(q)
     q = q.strip("\"'").rstrip(".!?").strip()
     return q, inferred_kind
 
@@ -122,23 +137,63 @@ def _is_in_your_library(elem) -> bool:
     return False
 
 
+def _find_search_combobox(win):
+    try:
+        for cb in win.descendants(control_type="ComboBox"):
+            try:
+                if _is_in_your_library(cb):
+                    continue
+                txt = (cb.window_text() or "").strip().lower()
+                if txt.startswith("recents"):
+                    continue
+                return cb
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+
 def _search_heading_matches(win, query: str) -> bool:
-    """Return True if the active search page heading matches query (or no search heading is found)."""
+    """Return True only if Spotify is actively showing search results matching query."""
     tokens = [t.lower() for t in re.findall(r"[A-Za-z0-9']+", query) if len(t) >= 2]
     if not tokens:
         return True
     try:
-        for grp in win.descendants(control_type="Group"):
-            txt = (grp.window_text() or "").strip().lower()
-            if txt.startswith("search for "):
-                return any(tok in txt for tok in tokens)
+        for ctype in ("Document", "Group"):
+            for elem in win.descendants(control_type=ctype):
+                txt = (elem.window_text() or "").strip()
+                low = txt.lower()
+                if not low.startswith("search for "):
+                    continue
+                heading = low[len("search for ") :]
+                if "|" in heading:
+                    heading = heading.split("|", 1)[0]
+                heading_clean = heading.replace("+", " ").strip()
+                if all(tok in heading_clean for tok in tokens):
+                    return True
+                if fuzz.token_set_ratio(query, heading_clean, processor=utils.default_process) >= 70:
+                    return True
+                return False
+
+        # Fallback: check search ComboBox text if Document title switched to playing track
+        cb = _find_search_combobox(win)
+        if cb is not None:
+            cb_text = (cb.window_text() or "").replace("+", " ").strip().lower()
+            if cb_text and (
+                all(tok in cb_text for tok in tokens)
+                or fuzz.token_set_ratio(query, cb_text, processor=utils.default_process) >= 70
+            ):
+                for dg in win.descendants(control_type="DataGrid"):
+                    if (dg.window_text() or "").strip().lower() == "search results":
+                        return True
     except Exception:
         pass
-    return True
+    return False
 
 
 def _find_play_button(win, track_name: str, search_mode: bool = False):
-    """Find the best matching 'Play <title>' Button inside Spotify's main content area."""
+    """Find the best matching Play button inside Spotify's main content area."""
     container = None
     if search_mode:
         try:
@@ -149,13 +204,7 @@ def _find_play_button(win, track_name: str, search_mode: bool = False):
         except Exception:
             container = None
         if container is None:
-            try:
-                for grp in win.descendants(control_type="Group"):
-                    if (grp.window_text() or "").strip().lower().startswith("search for "):
-                        container = grp
-                        break
-            except Exception:
-                container = None
+            return None
 
     try:
         buttons = (
@@ -169,12 +218,24 @@ def _find_play_button(win, track_name: str, search_mode: bool = False):
     candidates = []
     for btn in buttons:
         try:
+            if search_mode and not btn.is_visible():
+                continue
             label = (btn.window_text() or "").strip()
-            if not label.lower().startswith("play "):
+            low = label.lower()
+            title_part = ""
+            if low.startswith("play "):
+                title_part = label[5:].strip()
+            elif search_mode and low == "play":
+                try:
+                    gp = btn.parent().parent()
+                    title_part = (gp.window_text() or "").strip() if gp is not None else ""
+                except Exception:
+                    title_part = ""
+            else:
                 continue
-            if container is None and _is_in_your_library(btn):
+
+            if not search_mode and _is_in_your_library(btn):
                 continue
-            title_part = label[5:].strip()
             if title_part:
                 candidates.append((title_part, btn))
         except Exception:
@@ -213,7 +274,7 @@ def _ui_play_track(track_name: str, track_uri: str | None = None, search_mode: b
 
     target = (track_name or "").strip()
     start_time = time.monotonic()
-    deadline = start_time + 7.0
+    deadline = start_time + 8.0
     win = None
 
     while time.monotonic() < deadline:
@@ -224,7 +285,7 @@ def _ui_play_track(track_name: str, track_uri: str | None = None, search_mode: b
                 if (p.info.get("name") or "").lower() == "spotify.exe"
             ]
             if not spotify_pids:
-                time.sleep(0.4)
+                time.sleep(0.35)
                 continue
             desktop = Desktop(backend="uia")
             win = None
@@ -233,26 +294,31 @@ def _ui_play_track(track_name: str, track_uri: str | None = None, search_mode: b
                     win = w
                     break
             if win is None:
-                time.sleep(0.4)
+                time.sleep(0.35)
                 continue
 
-            if search_mode and (time.monotonic() - start_time) < 3.0 and not _search_heading_matches(win, target):
-                time.sleep(0.4)
+            if search_mode and not _search_heading_matches(win, target):
+                time.sleep(0.35)
                 continue
 
             btn = _find_play_button(win, target, search_mode=search_mode)
             if btn is not None:
                 try:
+                    log.info("Spotify UIA invoking button: %r", btn.window_text())
+                except Exception:
+                    pass
+                try:
                     btn.invoke()
                     return True
                 except Exception as exc:
-                    log.debug("Button.invoke() failed (%s); falling back to click_input", exc)
+                    log.debug("Button.invoke() failed (%s); checking foreground before click_input", exc)
                     win.set_focus()
-                    btn.click_input()
-                    return True
+                    if ctypes.windll.user32.GetForegroundWindow() == win.handle:
+                        btn.click_input()
+                        return True
         except Exception as exc:
             log.debug("UIA lookup attempt failed: %s", exc)
-        time.sleep(0.4)
+        time.sleep(0.35)
 
     # Secondary fallback for offline / album view: double-click matching item outside Your Library
     if not search_mode and win is not None and target:
@@ -396,7 +462,7 @@ def _play_online(query: str, kind: str, cfg: SpotifyConfig) -> str:
     if sp is None:
         ensure_desktop_running()
         os.startfile("spotify:search:" + urllib.parse.quote(query))
-        time.sleep(1.2)
+        time.sleep(1.0)
         played = _ui_play_track(query, search_mode=True)
         if played:
             return f"Playing {query} on Spotify."

@@ -3,12 +3,16 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from elysia.skills.spotify import clean_music_query
+from elysia.skills.spotify import clean_music_query, dedupe_repeated_phrase
 
 _OPEN_RE = re.compile(r"^(?:please\s+)?(?:open|launch|start)\s+(.+)$", re.IGNORECASE)
 _CLOSE_RE = re.compile(r"^(?:please\s+)?(?:close|quit|exit)\s+(.+)$", re.IGNORECASE)
 _PLAY_RE = re.compile(
     r"^(?:please\s+)?play\s+(.+?)(?:\s+on\s+spotify)?$",
+    re.IGNORECASE,
+)
+_ON_SPOTIFY_RE = re.compile(
+    r"^(?:please\s+|put\s+on\s+|play\s+)?(.+?)\s+on\s+spotify$",
     re.IGNORECASE,
 )
 
@@ -61,7 +65,7 @@ def _clean_text(text: str) -> str:
 
 def route_fast(text: str) -> tuple[str, dict[str, Any]] | None:
     """Match common voice commands with regex so they execute without an LLM round-trip."""
-    clean = _clean_text(text)
+    clean = dedupe_repeated_phrase(_clean_text(text))
     if not clean:
         return None
 
@@ -110,5 +114,11 @@ def route_fast(text: str) -> tuple[str, dict[str, Any]] | None:
         target = m.group(1).strip()
         if target:
             return "close_app", {"name": target}
+
+    m = _ON_SPOTIFY_RE.match(clean)
+    if m:
+        query, kind = clean_music_query(m.group(1), kind="track")
+        if query:
+            return "play_music", {"query": query, "kind": kind}
 
     return None

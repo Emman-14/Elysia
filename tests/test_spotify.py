@@ -103,6 +103,10 @@ def test_clean_music_query():
     assert spotify.clean_music_query("the album After Hours on Spotify") == ("After Hours", "album")
     assert spotify.clean_music_query("playlist Chill Vibes") == ("Chill Vibes", "playlist")
     assert spotify.clean_music_query("artist The Weeknd") == ("The Weeknd", "artist")
+    assert spotify.clean_music_query("Play misunderstood on Spotify Play misunderstood on Spotify") == (
+        "misunderstood",
+        "track",
+    )
 
 
 def test_spotify_online_no_api_plays_cleaned_query(monkeypatch):
@@ -124,3 +128,79 @@ def test_spotify_online_no_api_plays_cleaned_query(monkeypatch):
     assert reply == "Playing Bank on It on Spotify."
     assert started_uris == ["spotify:search:Bank%20on%20It"]
     assert ui_calls == [("Bank on It", True)]
+
+
+class _FakeUIAElem:
+    def __init__(self, control_type: str, text: str, visible: bool = True, parent=None, children=None) -> None:
+        self.element_info = type("Info", (), {"control_type": control_type})()
+        self._text = text
+        self._visible = visible
+        self._parent = parent
+        self._children = list(children or [])
+
+    def window_text(self) -> str:
+        return self._text
+
+    def is_visible(self) -> bool:
+        return self._visible
+
+    def parent(self):
+        return self._parent
+
+    def descendants(self, control_type=None):
+        out = []
+        for child in self._children:
+            if control_type is None or child.element_info.control_type == control_type:
+                out.append(child)
+            out.extend(child.descendants(control_type=control_type))
+        return out
+
+
+def test_search_heading_matches_rejects_home_and_stale_search():
+    home_win = _FakeUIAElem("Window", "Spotify", children=[_FakeUIAElem("Group", "Main")])
+    assert spotify._search_heading_matches(home_win, "misunderstood") is False
+
+    stale_win = _FakeUIAElem(
+        "Window",
+        "Spotify",
+        children=[_FakeUIAElem("Group", "Search for bank+on+it | Spotify")],
+    )
+    assert spotify._search_heading_matches(stale_win, "misunderstood") is False
+
+    new_win = _FakeUIAElem(
+        "Window",
+        "Spotify",
+        children=[_FakeUIAElem("Document", "Search for misunderstood | Spotify")],
+    )
+    assert spotify._search_heading_matches(new_win, "misunderstood") is True
+
+
+def test_find_play_button_search_mode_requires_search_results_datagrid():
+    home_only = _FakeUIAElem(
+        "Window",
+        "Spotify",
+        children=[_FakeUIAElem("Button", "Play Duffel Bag")],
+    )
+    assert spotify._find_play_button(home_only, "misunderstood", search_mode=True) is None
+
+    top_card = _FakeUIAElem("Group", "Misunderstood")
+    play_holder = _FakeUIAElem("DataItem", "Play", parent=top_card)
+    top_play_btn = _FakeUIAElem("Button", "Play", visible=True, parent=play_holder)
+    play_holder._children.append(top_play_btn)
+    top_card._children.append(play_holder)
+
+    row_btn = _FakeUIAElem("Button", "Play Misunderstood", visible=True)
+    offscreen_btn = _FakeUIAElem("Button", "Play Misunderstood", visible=False)
+    search_grid = _FakeUIAElem(
+        "DataGrid",
+        "Search results",
+        children=[top_card, row_btn, offscreen_btn],
+    )
+    search_win = _FakeUIAElem(
+        "Window",
+        "Spotify",
+        children=[_FakeUIAElem("Button", "Play Duffel Bag"), search_grid],
+    )
+    picked = spotify._find_play_button(search_win, "misunderstood", search_mode=True)
+    assert picked in (top_play_btn, row_btn)
+    assert picked.window_text() in ("Play", "Play Misunderstood")

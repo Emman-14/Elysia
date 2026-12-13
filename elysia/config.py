@@ -23,7 +23,7 @@ class STTConfig:
 class LLMConfig:
     host: str = "http://127.0.0.1:11434"
     model: str = "qwen2.5:7b"
-    temperature: float = 0.3
+    temperature: float = 0.55
     num_ctx: int = 4096
     keep_alive: str = "30m"
 
@@ -61,16 +61,15 @@ class ElysiaConfig:
             "elysia",
             "alicia",
             "elisia",
-            "elysa",
-            "elisa",
             "elicia",
             "alisha",
-            "a lisa",
             "eli see ya",
             "ilysia",
+            "alesia",
+            "elysha",
         ]
     )
-    wake_threshold: int = 80
+    wake_threshold: int = 85
     hotkey: str = "ctrl+alt+e"
     follow_up_window_s: int = 6
     duck_volume_factor: float = 0.15
@@ -126,10 +125,10 @@ def load_config(path: Path | str | None = None) -> ElysiaConfig:
         assistant_name=str(raw.get("assistant_name", "Elysia")),
         wake_words=list(raw.get("wake_words", ["elysia", "hey elysia"])),
         wake_variants=list(raw.get("wake_variants", ElysiaConfig().wake_variants)),
-        wake_threshold=int(_clamp(int(raw.get("wake_threshold", 80)), 0, 100)),
+        wake_threshold=int(_clamp(int(raw.get("wake_threshold", 85)), 0, 100)),
         hotkey=str(raw.get("hotkey", "ctrl+alt+e")),
         follow_up_window_s=int(_clamp(int(raw.get("follow_up_window_s", 6)), 0, 60)),
-        duck_volume_factor=float(_clamp(float(raw.get("duck_volume_factor", 0.15)), 0.05, 1.0)),
+        duck_volume_factor=float(_clamp(float(raw.get("duck_volume_factor", 0.0)), 0.0, 1.0)),
         enable_aec=bool(raw.get("enable_aec", True)),
         yield_mic_to_other_apps=bool(raw.get("yield_mic_to_other_apps", True)),
         stt=_merge_dataclass(STTConfig, raw.get("stt")),

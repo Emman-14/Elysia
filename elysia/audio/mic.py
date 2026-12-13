@@ -49,12 +49,23 @@ class MicStream:
         self.prefer_wasapi = prefer_wasapi
         self.frames: queue.Queue[bytes] = queue.Queue(maxsize=400)
         self._muted = False
+        self._aec_bypass = False
         self._lock = threading.Lock()
         self._stream: sd.InputStream | None = None
 
     @property
     def is_running(self) -> bool:
         return self._stream is not None
+
+    @property
+    def aec_bypass(self) -> bool:
+        with self._lock:
+            return self._aec_bypass
+
+    @aec_bypass.setter
+    def aec_bypass(self, value: bool) -> None:
+        with self._lock:
+            self._aec_bypass = bool(value)
 
     @property
     def muted(self) -> bool:
@@ -84,7 +95,7 @@ class MicStream:
         mono = indata[:, 0] if indata.ndim > 1 else indata
         mono_i16 = np.asarray(mono, dtype=np.int16)
 
-        if self.loopback is not None and self.aec is not None:
+        if self.loopback is not None and self.aec is not None and not self.aec_bypass:
             ref_frame, ref_rms = self.loopback.pop_frame()
             mono_i16 = self.aec.process(mono_i16, ref_frame, ref_rms)
 

@@ -10,6 +10,7 @@ import numpy as np
 import soundfile as sf
 from faster_whisper import WhisperModel
 
+from elysia.audio.stt_filter import filter_transcript_segments
 from elysia.config import STTConfig
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,6 @@ class SpeechRecognizer:
         self.device_used = "cpu"
         self.compute_type_used = "int8"
         self.model: WhisperModel | None = None
-        self._hotwords_supported = True
         self._load_model()
 
     def _test_transcribe(self, model: WhisperModel) -> None:
@@ -89,39 +89,40 @@ class SpeechRecognizer:
         self.compute_type_used = "int8"
         log.info("STT initialized on CPU (%s, int8)", self.cfg.model_cpu)
 
-    def transcribe(self, audio: np.ndarray | str | Path) -> str:
+    def transcribe(self, audio: np.ndarray | str | Path, strict: bool = False) -> str:
         if self.model is None:
             raise RuntimeError("STT model not initialized")
 
         if isinstance(audio, (str, Path)):
             audio = _load_wav_16k(audio)
 
+        vad_params = (
+            {
+                "threshold": 0.45,
+                "min_speech_duration_ms": 180,
+                "min_silence_duration_ms": 300,
+                "speech_pad_ms": 200,
+            }
+            if strict
+            else {
+                "threshold": 0.35,
+                "min_speech_duration_ms": 120,
+                "min_silence_duration_ms": 300,
+                "speech_pad_ms": 200,
+            }
+        )
+
         kwargs: dict[str, Any] = {
             "beam_size": 1,
-            "vad_filter": False,
+            "vad_filter": True,
+            "vad_parameters": vad_params,
             "language": self.cfg.language,
             "condition_on_previous_text": False,
             "no_speech_threshold": 0.6,
             "log_prob_threshold": -1.0,
             "compression_ratio_threshold": 2.2,
         }
-        if self._hotwords_supported:
-            kwargs["hotwords"] = "Elysia"
 
-        try:
-            segments, _ = self.model.transcribe(audio, **kwargs)
-        except TypeError as exc:
-            if "hotwords" in str(exc):
-                self._hotwords_supported = False
-                kwargs.pop("hotwords", None)
-                segments, _ = self.model.transcribe(audio, **kwargs)
-            else:
-                raise
+        segments, _ = self.model.transcribe(audio, **kwargs)
 
-        kept: list[str] = []
-        for seg in segments:
-            if getattr(seg, "no_speech_prob", 0.0) > 0.65:
-                continue
-            if seg.text and seg.text.strip():
-                kept.append(seg.text.strip())
-        return " ".join(kept).strip()
+        return filter_transcript_segments(segments, strict=strict)

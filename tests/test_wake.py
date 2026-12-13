@@ -51,3 +51,29 @@ def test_lyrics_without_wake_ignored():
     matched, remainder = match_wake("This dream understand now like the trees in the summer")
     assert matched is False
     assert remainder == ""
+
+
+def test_mid_utterance_ignores_loose_background_words():
+    matched, remainder = match_wake("and we'll go down as the IG there's one for Ipswich Town")
+    assert matched is False
+    assert remainder == ""
+
+
+def test_wake_rejects_lyric_false_triggers():
+    assert match_wake("Listen to me now") == (False, "")
+    assert match_wake("At least we tried to help") == (False, "")
+    assert match_wake("hey elisa, what time is it") == (True, "what time is it")
+
+
+def test_wake_rejects_possessives_and_mid_sentence_false_positives():
+    assert match_wake("Elysia's mince is getting...") == (False, "")
+    assert match_wake("I'm seeing it to draw Elysia") == (False, "")
+    assert match_wake("I'm Elysia.") == (False, "")
+    assert match_wake("It's Elysia") == (False, "")
+    assert match_wake("Alisson is suspended.") == (False, "")
+    assert match_wake("At least you started it!") == (False, "")
+
+
+def test_wake_accepts_natural_spellings_and_greeted_mid_utterance():
+    assert match_wake("Alesia, open Spotify") == (True, "open Spotify")
+    assert match_wake("some lyrics hey elysia") == (True, "")

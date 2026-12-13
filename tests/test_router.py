@@ -22,6 +22,10 @@ def test_router_open_close_play():
         "play_music",
         {"query": "Chill Vibes", "kind": "playlist"},
     )
+    assert route_fast("Heaven Baby on Spotify") == (
+        "play_music",
+        {"query": "Heaven Baby", "kind": "track"},
+    )
 
 
 def test_router_media_controls():

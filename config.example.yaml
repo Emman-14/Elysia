@@ -6,17 +6,14 @@ wake_variants:
   - elysia
   - alicia
   - elisia
-  - elysa
-  - elisa
   - elicia
   - alisha
-  - "a lisa"
   - "eli see ya"
   - ilysia
-wake_threshold: 80
+wake_threshold: 85
 hotkey: ctrl+alt+e           # manual activation fallback
 follow_up_window_s: 6        # listen for a follow-up without the wake word after a reply
-duck_volume_factor: 0.15     # lower other apps to 15% while Elysia listens/speaks
+duck_volume_factor: 0.0      # mute other apps (0.0) while Elysia listens/speaks, then restore
 enable_aec: true             # subtract speaker audio from mic input via WASAPI loopback
 yield_mic_to_other_apps: true # release mic while Zoom/Discord/calls/recorders use it
 stt:

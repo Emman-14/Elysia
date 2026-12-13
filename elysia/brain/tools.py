@@ -40,9 +40,10 @@ def _ollama_tool(name: str, description: str, properties: dict[str, Any], requir
 class ToolRegistry:
     """Maps tool names to callables, Ollama JSON schemas, and safety/dry-run policies."""
 
-    def __init__(self, cfg: ElysiaConfig, dry_run: bool = False) -> None:
+    def __init__(self, cfg: ElysiaConfig, dry_run: bool = False, activity_log=None) -> None:
         self.cfg = cfg
         self.dry_run = dry_run
+        self.activity_log = activity_log
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="elysia-skill")
         self.tools: dict[str, ToolSpec] = {}
         self._register_all()
@@ -302,7 +303,10 @@ class ToolRegistry:
 
         future = self._executor.submit(spec.fn, **clean_args)
         try:
-            return str(future.result(timeout=_SKILL_TIMEOUT_S))
+            result = str(future.result(timeout=_SKILL_TIMEOUT_S))
+            if self.activity_log is not None:
+                self.activity_log.record_tool(name, clean_args)
+            return result
         except FutureTimeoutError:
             log.error("Tool %s timed out after %.1fs", name, _SKILL_TIMEOUT_S)
             return f"Sorry, {name} took too long and timed out."

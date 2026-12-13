@@ -89,3 +89,18 @@ def test_ducker_lowers_only_other_active_audio_and_restores(monkeypatch):
         assert spotify.SimpleAudioVolume.level == 0.15
 
     assert spotify.SimpleAudioVolume.level == 1.0
+
+
+def test_ducker_full_mute_and_restore(monkeypatch):
+    monkeypatch.setattr(ducking.comtypes, "CoInitialize", lambda: None)
+    monkeypatch.setattr(ducking.time, "sleep", lambda _s: None)
+
+    spotify = _FakeSession("Spotify.exe", pid=18552, state=1, vol=0.9, peak=0.2)
+    monkeypatch.setattr(ducking.AudioUtilities, "GetAllSessions", lambda: [spotify])
+
+    ducker = AudioDucker(duck_factor=0.0)
+    with ducker.ducked():
+        assert spotify.SimpleAudioVolume.level == 0.0
+        assert ducker.is_other_audio_playing() is True
+
+    assert spotify.SimpleAudioVolume.level == 0.9

@@ -12,6 +12,7 @@ import sounddevice as sd
 import soundfile as sf
 
 from elysia.audio.mic import MicStream
+from elysia.audio.voice_blend import resolve_voice_style
 from elysia.config import ElysiaConfig, TTSConfig
 
 log = logging.getLogger(__name__)
@@ -57,12 +58,15 @@ class TTSEngine:
             )
 
         self.kokoro = Kokoro(str(model_path), str(voices_path))
+        self._voice: str | np.ndarray = resolve_voice_style(
+            cfg.voice, self.kokoro.get_voice_style
+        )
         log.info("Kokoro TTS loaded (voice=%s)", cfg.voice)
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         samples, sr = self.kokoro.create(
             text,
-            voice=self.cfg.voice,
+            voice=self._voice,
             speed=self.cfg.speed,
             lang="en-us",
         )

@@ -18,9 +18,10 @@ _OLLAMA_DOWN_MSG = "My brain isn't running — please start Ollama."
 class LLMBrain:
     """Ollama /api/chat client with tool calling and sliding conversation history."""
 
-    def __init__(self, cfg: LLMConfig, registry: ToolRegistry) -> None:
+    def __init__(self, cfg: LLMConfig, registry: ToolRegistry, activity_log=None) -> None:
         self.cfg = cfg
         self.registry = registry
+        self.activity_log = activity_log
         self.history: list[dict[str, Any]] = []
         self._max_history_messages = 20  # last 10 user/assistant turns
 
@@ -66,14 +67,20 @@ class LLMBrain:
         user_text: str,
         confirm_fn: Callable[[str], str | None] | None = None,
     ) -> str:
+        recent_activity = (
+            self.activity_log.format_for_prompt(window_minutes=60)
+            if self.activity_log is not None
+            else None
+        )
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": build_system_prompt()},
+            {"role": "system", "content": build_system_prompt(recent_activity=recent_activity)},
             *self.history,
             {"role": "user", "content": user_text},
         ]
 
         tool_schemas = self.registry.schemas()
         last_tool_result = ""
+        called_any_tool = False
 
         for _round in range(4):
             try:
@@ -108,9 +115,12 @@ class LLMBrain:
             if not tool_calls:
                 reply = (msg.get("content") or "").strip() or last_tool_result or "Done."
                 self.record_turn(user_text, reply)
+                if not called_any_tool and self.activity_log is not None:
+                    self.activity_log.record_chat(user_text)
                 return reply
 
             for tc in tool_calls:
+                called_any_tool = True
                 fn_info = tc.get("function") or {}
                 fn_name = fn_info.get("name", "")
                 raw_args = fn_info.get("arguments") or {}

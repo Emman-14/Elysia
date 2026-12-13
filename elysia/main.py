@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import Future
+import ctypes
+from ctypes import wintypes
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -24,6 +26,7 @@ from elysia.audio.stt import SpeechRecognizer
 from elysia.audio.tts import TTSEngine, create_tts_from_config
 from elysia.audio.vad import VADSegmenter
 from elysia.audio.wake import match_wake
+from elysia.brain.activity import ActivityLog
 from elysia.brain.llm import LLMBrain
 from elysia.brain.router import route_fast
 from elysia.brain.tools import ToolRegistry
@@ -31,6 +34,39 @@ from elysia.config import DATA_DIR, ElysiaConfig, load_config
 from elysia.skills import apps, spotify, system, timers
 
 log = logging.getLogger("elysia")
+
+_SINGLE_INSTANCE_MUTEX_NAME = "Local\\ElysiaVoiceAssistantSingleInstance"
+_ERROR_ALREADY_EXISTS = 183
+
+
+def _acquire_single_instance_lock() -> int | None:
+    """Acquire a Windows named mutex so only one Elysia instance runs at a time."""
+    if sys.platform != "win32":
+        return -1
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    handle = kernel32.CreateMutexW(None, False, _SINGLE_INSTANCE_MUTEX_NAME)
+    if not handle:
+        return -1
+    if ctypes.get_last_error() == _ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle(handle)
+        return None
+    return int(handle)
+
+
+def _release_single_instance_lock(handle: int | None) -> None:
+    if handle is None or handle <= 0 or sys.platform != "win32":
+        return
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle(handle)
+    except Exception:
+        pass
 
 
 def _setup_logging() -> None:
@@ -76,8 +112,11 @@ class AssistantController:
         self._hotkey_event = threading.Event()
         self._speak_lock = threading.Lock()
 
-        self.registry = ToolRegistry(cfg, dry_run=dry_run)
-        self.brain = LLMBrain(cfg.llm, self.registry)
+        self.activity_log = ActivityLog(path=None if dry_run else (DATA_DIR / "activity.jsonl"))
+        self.activity_log.record("woke up and got ready", kind="system")
+
+        self.registry = ToolRegistry(cfg, dry_run=dry_run, activity_log=self.activity_log)
+        self.brain = LLMBrain(cfg.llm, self.registry, activity_log=self.activity_log)
 
         self.loopback = SpeakerLoopback() if cfg.enable_aec else None
         self.aec = EchoCanceller() if cfg.enable_aec else None
@@ -89,18 +128,20 @@ class AssistantController:
         )
         self.ducker = AudioDucker(duck_factor=cfg.duck_volume_factor)
         self.idle_vad = VADSegmenter(
-            aggressiveness=3,
+            aggressiveness=2,
             pre_roll_ms=300,
-            silence_ms=600,
+            silence_ms=420,
             min_voiced_frames=4,
             max_segment_s=10.0,
+            min_rms=0.008,
         )
         self.vad = VADSegmenter(
             aggressiveness=2,
             pre_roll_ms=300,
-            silence_ms=800,
+            silence_ms=520,
             min_voiced_frames=3,
             max_segment_s=15.0,
+            min_rms=0.005,
         )
         self.stt = SpeechRecognizer(cfg.stt)
         self.tts: TTSEngine | None = None
@@ -175,14 +216,19 @@ class AssistantController:
 
     def _listen_once(self, timeout_s: float = 6.0) -> str:
         self.mic.clear()
-        audio = self.vad.next_segment(
-            self.mic.frames,
-            timeout_s=timeout_s,
-            stop_check=lambda: self._stop_event.is_set() or self.is_paused(),
-        )
+        self.mic.aec_bypass = True
+        try:
+            audio = self.vad.next_segment(
+                self.mic.frames,
+                timeout_s=timeout_s,
+                stop_check=lambda: self._stop_event.is_set() or self.is_paused(),
+                max_segment_s=8.0,
+            )
+        finally:
+            self.mic.aec_bypass = False
         if audio is None or len(audio) == 0:
             return ""
-        return self.stt.transcribe(audio)
+        return self.stt.transcribe(audio, strict=False)
 
     def _confirm_dangerous(self, prompt_text: str) -> str:
         with self.ducker.ducked():
@@ -360,7 +406,7 @@ class AssistantController:
                     continue
 
                 # IDLE state: shorter max window while music plays so continuous audio doesn't block voice
-                max_idle_s = 4.0 if self.ducker.is_other_audio_playing() else 8.0
+                max_idle_s = 3.5 if self.ducker.is_other_audio_playing() else 7.0
                 audio = self.idle_vad.next_segment(
                     self.mic.frames,
                     timeout_s=0.3,
@@ -374,7 +420,7 @@ class AssistantController:
                 if len(audio) > SAMPLE_RATE * 10:
                     continue
 
-                text = self.stt.transcribe(audio)
+                text = self.stt.transcribe(audio, strict=True)
                 if not text:
                     continue
                 log.debug("Heard (idle): %r", text)
@@ -382,6 +428,7 @@ class AssistantController:
                 matched, remainder = match_wake(text, self.cfg.wake_variants, self.cfg.wake_threshold)
                 if not matched:
                     continue
+                log.info("Wake matched on %r -> remainder=%r", text, remainder)
 
                 if remainder:
                     if self._handle_command(remainder):
@@ -428,6 +475,18 @@ def _run_main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     _setup_logging()
+    mutex_handle = _acquire_single_instance_lock()
+    if mutex_handle is None:
+        log.info("Another Elysia instance is already running; exiting duplicate instance.")
+        return 0
+
+    try:
+        return _run_app(args)
+    finally:
+        _release_single_instance_lock(mutex_handle)
+
+
+def _run_app(args: argparse.Namespace) -> int:
     cfg = load_config()
     log.info("Starting Elysia (dry_run=%s, no_ui=%s)", args.dry_run, args.no_ui)
 

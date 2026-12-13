@@ -5,7 +5,8 @@ def test_load_config_defaults_when_missing(tmp_path):
     cfg = load_config(tmp_path / "does_not_exist.yaml")
     assert isinstance(cfg, ElysiaConfig)
     assert cfg.assistant_name == "Elysia"
-    assert cfg.wake_threshold == 80
+    assert cfg.wake_threshold == 85
+    assert cfg.duck_volume_factor == 0.15
     assert cfg.ui.width == 330
     assert cfg.ui.height == 116
 
@@ -48,6 +49,7 @@ def test_load_config_clamps_out_of_range_values(tmp_path):
         """
 wake_threshold: 250
 follow_up_window_s: -3
+duck_volume_factor: -0.5
 llm:
   temperature: 9.0
   num_ctx: 100
@@ -64,6 +66,7 @@ ui:
     cfg = load_config(cfg_file)
     assert cfg.wake_threshold == 100
     assert cfg.follow_up_window_s == 0
+    assert cfg.duck_volume_factor == 0.0
     assert cfg.llm.temperature == 2.0
     assert cfg.llm.num_ctx == 512
     assert cfg.tts.speed == 2.0

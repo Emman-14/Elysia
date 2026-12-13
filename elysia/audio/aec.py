@@ -25,7 +25,7 @@ class EchoCanceller:
         try:
             from pyaec import Aec
 
-            self._aec = Aec(subframe_samples, filter_length, sample_rate, True)
+            self._aec = Aec(subframe_samples, filter_length, sample_rate, False)
             log.info(
                 "SpeexDSP AEC initialized (%d Hz, frame=%d, tail=%d)",
                 sample_rate,

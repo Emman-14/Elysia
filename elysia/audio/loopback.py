@@ -121,6 +121,8 @@ class SpeakerLoopback:
         """Return latest recent 480-sample int16 speaker frame and RMS, or silence."""
         now = time.monotonic()
         with self._lock:
+            while len(self._queue) > 2:
+                self._queue.popleft()
             while self._queue:
                 frame, rms, ts = self._queue.popleft()
                 if (now - ts) <= 0.15:

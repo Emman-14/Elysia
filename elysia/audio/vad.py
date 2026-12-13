@@ -8,7 +8,9 @@ from typing import Iterator
 import numpy as np
 import webrtcvad
 
-from elysia.audio.mic import FRAME_MS, FRAME_SAMPLES, SAMPLE_RATE
+SAMPLE_RATE = 16000
+FRAME_MS = 30
+FRAME_SAMPLES = 480
 
 
 class VADSegmenter:
@@ -21,17 +23,23 @@ class VADSegmenter:
         silence_ms: int = 800,
         min_voiced_frames: int = 3,
         max_segment_s: float = 15.0,
+        min_rms: float = 0.01,
     ) -> None:
         self.vad = webrtcvad.Vad(aggressiveness)
         self.pre_roll_frames = max(1, pre_roll_ms // FRAME_MS)
         self.silence_frames = max(1, silence_ms // FRAME_MS)
         self.min_voiced_frames = max(1, min_voiced_frames)
         self.max_frames = max(1, int(max_segment_s * 1000 / FRAME_MS))
+        self.min_rms = float(min_rms)
         self._expected_bytes = FRAME_SAMPLES * 2
 
     def _is_speech(self, frame: bytes) -> bool:
         if len(frame) != self._expected_bytes:
             return False
+        if self.min_rms > 0:
+            pcm = np.frombuffer(frame, dtype=np.int16).astype(np.float32) / 32768.0
+            if float(np.sqrt(np.mean(pcm * pcm))) < self.min_rms:
+                return False
         try:
             return self.vad.is_speech(frame, SAMPLE_RATE)
         except Exception:
@@ -47,6 +55,7 @@ class VADSegmenter:
         """Wait for one speech segment and return float32 audio in [-1, 1], or None on timeout/stop."""
         pre_roll: deque[bytes] = deque(maxlen=self.pre_roll_frames)
         voiced_run = 0
+        voiced_total = 0
         triggered = False
         collected: list[bytes] = []
         silent_run = 0
@@ -78,17 +87,26 @@ class VADSegmenter:
                     if voiced_run >= self.min_voiced_frames:
                         triggered = True
                         collected = list(pre_roll)
+                        voiced_total = voiced_run
                         silent_run = 0
                 else:
                     voiced_run = 0
             else:
                 collected.append(frame)
                 if speech:
+                    voiced_total += 1
                     silent_run = 0
                 else:
                     silent_run += 1
 
                 if silent_run >= self.silence_frames or len(collected) >= max_frames:
+                    if voiced_total < self.min_voiced_frames:
+                        triggered = False
+                        voiced_run = 0
+                        voiced_total = 0
+                        silent_run = 0
+                        collected = []
+                        continue
                     pcm = np.frombuffer(b"".join(collected), dtype=np.int16)
                     return pcm.astype(np.float32) / 32768.0
 
